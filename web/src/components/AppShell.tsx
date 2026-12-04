@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Building2,
   ClipboardCheck,
   FolderKanban,
   LayoutDashboard,
@@ -15,6 +14,7 @@ import { ROUTES_BY_ROLE } from '../lib/routes';
 import type { AppRoute } from '../types/app';
 import type { Profile, UserRole } from '../types/database';
 import { getRoleLabel } from '../utils/formatters';
+import logoMark from '../assets/logo-mark.png';
 
 interface AppShellProps {
   currentUser: Profile;
@@ -84,8 +84,12 @@ export const AppShell: React.FC<AppShellProps> = ({ currentUser, activeRoute, on
         <div>
           <div className="h-16 px-5 border-b border-slate-800 flex items-center justify-between">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-md bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
-                <Building2 className="w-4 h-4 text-white" />
+              <div className="w-8 h-8 rounded-md bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                <img
+                  src={logoMark}
+                  alt="Alpha Partners Perú"
+                  className="w-full h-full object-contain"
+                />
               </div>
               <span className="font-display text-sm font-semibold text-white truncate">Alpha Partners Perú</span>
             </div>

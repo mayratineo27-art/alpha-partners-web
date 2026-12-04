@@ -1,36 +1,25 @@
-import React, { useState } from 'react';
-import { AlertTriangle, FolderPlus, X } from 'lucide-react';
-import { createProject } from '../services/api';
-import type { Profile, ProjectStatus } from '../types/database';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, FolderPlus, Pencil, X } from 'lucide-react';
+import { createProject, updateProject } from '../services/api';
+import type { Profile, Project, ProjectStatus } from '../types/database';
 import { PROJECT_STATUS_LABEL } from '../utils/formatters';
-
-/** Líneas de servicio del brochure de Alpha Partners */
-export const SERVICE_LINES = [
-  'Construcción de viviendas y edificios – unifamiliar',
-  'Construcción de viviendas y edificios – multifamiliar',
-  'Espacios comerciales (retail, educación, salud, oficinas y hoteles)',
-  'Renovación y remodelación',
-  'Proyectos emblemáticos (edificios mixtos, inmobiliaria)',
-  'Infraestructura y saneamiento / Soluciones sostenibles',
-  'Urbanizaciones',
-  'Terminales',
-  'Casas de campo',
-  'Diseño arquitectónico y trámites',
-  'Consultoría y gestión de proyectos',
-  'Servicios postventa',
-];
+import { SERVICE_LINES, TYPOLOGIES, TYPOLOGY_LABEL } from '../utils/catalogs';
 
 interface NewProjectModalProps {
   isOpen: boolean;
   onClose: () => void;
   residents: Profile[];
   onCreated: (projectId: string, code: string) => void;
+  /** Si se pasa, el formulario edita ese proyecto en lugar de crear uno. */
+  project?: Project | null;
 }
 
-export const NewProjectModal: React.FC<NewProjectModalProps> = ({ isOpen, onClose, residents, onCreated }) => {
+export const NewProjectModal: React.FC<NewProjectModalProps> = ({ isOpen, onClose, residents, onCreated, project }) => {
+  const isEdit = Boolean(project);
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
-  const [serviceLine, setServiceLine] = useState(SERVICE_LINES[0]);
+  const [serviceLine, setServiceLine] = useState<string>(SERVICE_LINES[0]);
+  const [typology, setTypology] = useState<string>('');
   const [client, setClient] = useState('');
   const [location, setLocation] = useState('');
   const [status, setStatus] = useState<ProjectStatus>('planificado');
@@ -42,14 +31,33 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ isOpen, onClos
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // Al abrir en modo edición, carga los datos actuales del proyecto
+  useEffect(() => {
+    if (!isOpen || !project) return;
+    setCode(project.code);
+    setName(project.name);
+    // Una línea antigua (fuera del brochure) obliga a elegir una de la lista al guardar
+    setServiceLine((SERVICE_LINES as readonly string[]).includes(project.service_line) ? project.service_line : '');
+    setTypology(project.typology ?? '');
+    setClient(project.client);
+    setLocation(project.location ?? '');
+    setStatus(project.status);
+    setStartDate(project.start_date ?? '');
+    setEndDate(project.end_date_planned ?? '');
+    setContract(String(project.contract_amount));
+    setThreshold(String(project.alert_threshold_pct));
+    setResidentId(project.resident_id ?? '');
+    setError('');
+  }, [isOpen, project]);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const amount = Number(contract);
     const thr = Number(threshold);
-    if (!code.trim() || !name.trim() || !client.trim() || !serviceLine.trim()) {
-      setError('Completa código, nombre, cliente y línea de servicio.');
+    if (!code.trim() || !name.trim() || !client.trim() || !serviceLine || !typology) {
+      setError('Completa código, nombre, cliente, línea de servicio y tipología.');
       return;
     }
     if (Number.isNaN(amount) || amount < 0) {
@@ -63,10 +71,10 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ isOpen, onClos
     setSaving(true);
     setError('');
     try {
-      const created = await createProject({
-        code: code.trim().toUpperCase(),
+      const fields = {
         name: name.trim(),
-        service_line: serviceLine.trim(),
+        service_line: serviceLine,
+        typology,
         client: client.trim(),
         location: location.trim() || undefined,
         status,
@@ -75,11 +83,14 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ isOpen, onClos
         contract_amount: amount,
         alert_threshold_pct: thr,
         resident_id: residentId || null,
-      });
-      onCreated(created.id, created.code);
+      };
+      const saved = project
+        ? await updateProject(project.id, fields)
+        : await createProject({ code: code.trim().toUpperCase(), ...fields });
+      onCreated(saved.id, saved.code);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo crear el proyecto.');
+      setError(err instanceof Error ? err.message : isEdit ? 'No se pudo guardar el proyecto.' : 'No se pudo crear el proyecto.');
     } finally {
       setSaving(false);
     }
@@ -96,10 +107,14 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ isOpen, onClos
       >
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <FolderPlus className="w-5 h-5 text-slate-900" />
+            {isEdit ? <Pencil className="w-5 h-5 text-slate-900" /> : <FolderPlus className="w-5 h-5 text-slate-900" />}
             <div>
-              <h3 className="font-display text-base font-semibold text-slate-900">Nuevo proyecto</h3>
-              <p className="text-xs text-slate-500">Luego importa sus partidas desde Excel</p>
+              <h3 className="font-display text-base font-semibold text-slate-900">
+                {isEdit ? `Editar proyecto ${project?.code}` : 'Nuevo proyecto'}
+              </h3>
+              <p className="text-xs text-slate-500">
+                {isEdit ? 'Los cambios quedan registrados en auditoría' : 'Luego importa sus partidas desde Excel'}
+              </p>
             </div>
           </div>
           <button type="button" onClick={onClose} className="p-2 text-slate-400 hover:text-slate-700 cursor-pointer" aria-label="Cerrar">
@@ -109,7 +124,13 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ isOpen, onClos
 
         <div className="p-6 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Field label="Código *">
-            <input className={input} value={code} onChange={(e) => setCode(e.target.value)} placeholder="AP-2026-030" />
+            <input
+              className={`${input} disabled:bg-slate-100 disabled:text-slate-500`}
+              value={code}
+              disabled={isEdit}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder="AP-2026-030"
+            />
           </Field>
           <Field label="Estado">
             <select className={input} value={status} onChange={(e) => setStatus(e.target.value as ProjectStatus)}>
@@ -123,13 +144,28 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ isOpen, onClos
           <Field label="Nombre del proyecto *" wide>
             <input className={input} value={name} onChange={(e) => setName(e.target.value)} placeholder="Casa de Campo Cieneguilla" />
           </Field>
-          <Field label="Línea de servicio *" wide>
-            <input className={input} list="service-lines" value={serviceLine} onChange={(e) => setServiceLine(e.target.value)} />
-            <datalist id="service-lines">
+          <Field label="Línea de servicio *">
+            <select className={input} value={serviceLine} onChange={(e) => setServiceLine(e.target.value)}>
+              {!serviceLine && <option value="">Elige una línea del brochure…</option>}
               {SERVICE_LINES.map((s) => (
-                <option key={s} value={s} />
+                <option key={s} value={s}>
+                  {s}
+                </option>
               ))}
-            </datalist>
+            </select>
+            {isEdit && project && !serviceLine && (
+              <p className="mt-1 text-[11px] text-amber-700">Línea anterior: «{project.service_line}». Elige la equivalente.</p>
+            )}
+          </Field>
+          <Field label="Tipología de obra *">
+            <select className={input} value={typology} onChange={(e) => setTypology(e.target.value)}>
+              <option value="">Elige el tipo de obra…</option>
+              {TYPOLOGIES.map((t) => (
+                <option key={t} value={t}>
+                  {TYPOLOGY_LABEL[t]}
+                </option>
+              ))}
+            </select>
           </Field>
           <Field label="Cliente *">
             <input className={input} value={client} onChange={(e) => setClient(e.target.value)} />
@@ -175,7 +211,7 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({ isOpen, onClos
             disabled={saving}
             className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 rounded-lg cursor-pointer"
           >
-            {saving ? 'Guardando…' : 'Crear proyecto'}
+            {saving ? 'Guardando…' : isEdit ? 'Guardar cambios' : 'Crear proyecto'}
           </button>
         </div>
       </form>

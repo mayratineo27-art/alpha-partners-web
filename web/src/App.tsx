@@ -91,7 +91,7 @@ export default function App() {
     }
     setProfileError('');
     api
-      .getMyProfile()
+      .getMyProfile(sessionUserId)
       .then((profile) => {
         if (!profile) {
           setProfileError(

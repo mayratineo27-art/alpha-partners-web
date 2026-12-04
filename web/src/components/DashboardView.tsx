@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRight, CheckCircle2, ClipboardCheck, Clock, Gavel, Users } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { acknowledgeAlert } from '../services/api';
 import type { AppRoute, ViewProps } from '../types/app';
-import type { ProjectFinance } from '../types/database';
+import type { ProjectFinance, ProjectHealth } from '../types/database';
 import {
   formatDateShort,
   formatDateTime,
@@ -16,6 +16,7 @@ import {
   ITEM_ALERT_LABEL,
   itemAlertClass,
 } from '../utils/formatters';
+import { SERVICE_LINES, TYPOLOGIES, TYPOLOGY_LABEL } from '../utils/catalogs';
 
 interface DashboardViewProps extends ViewProps {
   onNavigate: (route: AppRoute) => void;
@@ -57,7 +58,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onSelectProject,
 }) => {
   const isGerencia = currentUser.role === 'gerencia';
-  const { projectFinance, itemFinance, margins, delegation, auditLogs, fieldUpdates } = data;
+  const { delegation, auditLogs } = data;
+
+  // ---------- Filtros (RF-09): proyecto y estado de salud ----------
+  const [projectFilter, setProjectFilter] = useState<string>('all');
+  const [healthFilter, setHealthFilter] = useState<'all' | ProjectHealth>('all');
+  const [lineFilter, setLineFilter] = useState('all');
+  const [typologyFilter, setTypologyFilter] = useState('all');
+  const visibleIds = useMemo(() => {
+    const byId = new Map(data.projects.map((p) => [p.id, p]));
+    return new Set(
+      data.projectFinance
+        .filter((p) => {
+          const proj = byId.get(p.id);
+          return (
+            (projectFilter === 'all' || p.id === projectFilter) &&
+            (healthFilter === 'all' || p.health === healthFilter) &&
+            (lineFilter === 'all' || p.service_line === lineFilter) &&
+            (typologyFilter === 'all' || proj?.typology === typologyFilter)
+          );
+        })
+        .map((p) => p.id),
+    );
+  }, [data.projectFinance, data.projects, projectFilter, healthFilter, lineFilter, typologyFilter]);
+  const isFiltered = projectFilter !== 'all' || healthFilter !== 'all' || lineFilter !== 'all' || typologyFilter !== 'all';
+  const projectFinance = data.projectFinance.filter((p) => visibleIds.has(p.id));
+  const itemFinance = data.itemFinance.filter((i) => visibleIds.has(i.project_id));
+  const margins = data.margins.filter((m) => visibleIds.has(m.id));
+  const fieldUpdates = data.fieldUpdates.filter((u) => visibleIds.has(u.project_id));
 
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [decision, setDecision] = useState<string>('');
@@ -99,7 +127,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
   };
 
-  if (projectFinance.length === 0) {
+  if (data.projectFinance.length === 0) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-xl mx-auto mt-8">
         <h2 className="font-display text-lg font-semibold text-slate-900">Aún no hay proyectos</h2>
@@ -141,11 +169,94 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             onClick={() => onNavigate('/seguimiento')}
             className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer whitespace-nowrap"
           >
-            {isGerencia ? 'Ver avance de campo' : `Validar reportes (${pendingUpdates.length})`}
+            {`Validar reportes (${pendingUpdates.length})`}
           </button>
         </div>
       </div>
 
+      {/* Filtros */}
+      <div className="bg-white border border-slate-200 rounded-xl px-5 py-3.5 flex flex-col md:flex-row md:items-center gap-3">
+        <span className="text-xs font-medium text-slate-500">Filtrar tablero</span>
+        <label className="flex items-center gap-2 text-xs text-slate-700">
+          Proyecto
+          <select
+            aria-label="Filtrar por proyecto"
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+          >
+            <option value="all">Todos</option>
+            {data.projectFinance.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.code} — {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-2 text-xs text-slate-700">
+          Estado
+          <select
+            aria-label="Filtrar por estado de salud"
+            value={healthFilter}
+            onChange={(e) => setHealthFilter(e.target.value as 'all' | ProjectHealth)}
+            className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+          >
+            <option value="all">Todos</option>
+            {(Object.keys(HEALTH_LABEL) as ProjectHealth[]).map((h) => (
+              <option key={h} value={h}>
+                {HEALTH_LABEL[h]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <select
+          aria-label="Filtrar por línea de servicio"
+          value={lineFilter}
+          onChange={(e) => setLineFilter(e.target.value)}
+          className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+        >
+          <option value="all">Todas las líneas</option>
+          {SERVICE_LINES.map((l) => (
+            <option key={l} value={l}>
+              {l}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filtrar por tipología"
+          value={typologyFilter}
+          onChange={(e) => setTypologyFilter(e.target.value)}
+          className="px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+        >
+          <option value="all">Todas las tipologías</option>
+          {TYPOLOGIES.map((t) => (
+            <option key={t} value={t}>
+              {TYPOLOGY_LABEL[t]}
+            </option>
+          ))}
+        </select>
+        {isFiltered && (
+          <button
+            type="button"
+            onClick={() => {
+              setProjectFilter('all');
+              setHealthFilter('all');
+              setLineFilter('all');
+              setTypologyFilter('all');
+            }}
+            className="text-xs font-medium text-slate-600 hover:text-slate-900 underline cursor-pointer md:ml-auto"
+          >
+            Quitar filtros
+          </button>
+        )}
+      </div>
+
+      {projectFinance.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
+          Ningún proyecto coincide con los filtros.
+        </div>
+      ) : (
+      <>
       {/* KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <Kpi title="Presupuesto de obra" value={formatPEN(totalBac)} foot={`${projectFinance.length} proyectos`} />
@@ -188,7 +299,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             Avance físico vs. ejecución financiera
           </h3>
           <p className="text-xs text-slate-500 mt-0.5 mb-5">
-            El avance cuenta solo si Finanzas validó el reporte de campo.
+            El avance cuenta solo si Finanzas o Gerencia validaron el reporte de campo.
           </p>
           <div className="flex-1 min-h-[290px] w-full">
             <ResponsiveContainer width="100%" height={290}>
@@ -483,6 +594,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </ul>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 };

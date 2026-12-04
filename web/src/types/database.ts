@@ -41,6 +41,7 @@ export interface Project {
   code: string;
   name: string;
   service_line: string;
+  typology: string; // ver utils/catalogs.ts
   client: string;
   location: string | null;
   status: ProjectStatus;
@@ -65,6 +66,7 @@ export interface BudgetItem {
   unit_cost: number;
   budget_amount: number; // columna generada: quantity * unit_cost
   progress_pct: number; // solo avance VALIDADO
+  executed_qty: number | null; // último metrado ejecutado validado; el % se recalcula si cambia el metrado
   assigned_to: string | null;
   created_at: string;
 }
@@ -75,7 +77,8 @@ export interface FieldUpdate {
   budget_item_id: string;
   reported_by: string;
   report_date: string;
-  progress_pct_reported: number; // acumulado
+  progress_pct_reported: number; // acumulado (si hay metrado, lo calcula la base)
+  executed_qty: number | null; // metrado ejecutado acumulado, en la unidad de la partida
   crew: string | null;
   incident_type: IncidentType | null;
   notes: string | null;
@@ -160,6 +163,8 @@ export interface ItemFinance {
   consumption_pct: number | null;
   deviation_pct: number | null;
   alert: ItemAlert;
+  unit: string;
+  quantity: number;
 }
 
 /** v_project_finance: tablero por proyecto con los 5 indicadores del informe */
@@ -211,6 +216,7 @@ export interface NewProjectInput {
   code: string;
   name: string;
   service_line: string;
+  typology: string;
   client: string;
   location?: string;
   status: ProjectStatus;
@@ -225,6 +231,8 @@ export interface NewFieldUpdateInput {
   project_id: string;
   budget_item_id: string;
   progress_pct_reported: number;
+  /** Metrado ejecutado acumulado: si viene, la base recalcula el % */
+  executed_qty?: number | null;
   crew?: string;
   incident_type?: IncidentType | null;
   notes?: string;

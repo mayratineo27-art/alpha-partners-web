@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Clock, FileSpreadsheet, FolderKanban, FolderPlus, MapPin, Search, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, Download, FileSpreadsheet, FolderKanban, FolderPlus, MapPin, Pencil, Search, ShieldCheck } from 'lucide-react';
 import { getBudgetItems } from '../services/api';
 import type { ViewProps } from '../types/app';
 import type { BudgetItem, ItemFinance } from '../types/database';
@@ -16,6 +16,8 @@ import {
   itemAlertClass,
   PROJECT_STATUS_LABEL,
 } from '../utils/formatters';
+import { datedFileName, downloadXlsx } from '../utils/excel';
+import { SERVICE_LINES, TYPOLOGIES, TYPOLOGY_LABEL, typologyLabel } from '../utils/catalogs';
 import { CsvImportModal } from './CsvImportModal';
 import { NewProjectModal } from './NewProjectModal';
 
@@ -42,7 +44,13 @@ const StaffProjects: React.FC<ProjectsViewProps> = ({
   const [filter, setFilter] = useState<'all' | 'alert' | 'ok'>('all');
   const [importOpen, setImportOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [toast, setToast] = useState('');
+  const [lineFilter, setLineFilter] = useState('all');
+  const [typologyFilter, setTypologyFilter] = useState('all');
+  const shownProjects = projects.filter(
+    (p) => (lineFilter === 'all' || p.service_line === lineFilter) && (typologyFilter === 'all' || p.typology === typologyFilter),
+  );
 
   const active = projects.find((p) => p.id === selectedProjectId) ?? projects[0];
   const financeById = useMemo(() => new Map(projectFinance.map((f) => [f.id, f])), [projectFinance]);
@@ -77,6 +85,27 @@ const StaffProjects: React.FC<ProjectsViewProps> = ({
       return filter === 'alert' ? isAlert : !isAlert;
     });
 
+  /** Exporta a Excel las partidas del proyecto activo (respeta búsqueda y filtro). */
+  const exportItems = () => {
+    if (!active) return;
+    return downloadXlsx(datedFileName(`partidas_${active.code}`), active.code, rows, [
+      { header: 'Código', value: ({ it }) => it.code, width: 10 },
+      { header: 'Partida', value: ({ it }) => it.description, width: 40 },
+      { header: 'Unidad', value: ({ it }) => it.unit, width: 8 },
+      { header: 'Metrado', value: ({ it }) => it.quantity, type: 'number', width: 11 },
+      { header: 'Precio unitario S/', value: ({ it }) => it.unit_cost, type: 'money', width: 16 },
+      { header: 'Presupuesto S/', value: ({ it }) => it.budget_amount, type: 'money', width: 16 },
+      { header: 'Avance validado %', value: ({ it }) => it.progress_pct, type: 'percent', width: 16 },
+      { header: 'Metrado ejecutado validado', value: ({ it }) => it.executed_qty, type: 'number', width: 14 },
+      { header: 'Valor ganado S/', value: ({ fin }) => fin?.ev, type: 'money', width: 16 },
+      { header: 'Gasto aprobado S/', value: ({ fin }) => fin?.ac, type: 'money', width: 16 },
+      { header: 'Pendiente S/', value: ({ fin }) => fin?.committed, type: 'money', width: 14 },
+      { header: 'Desviación %', value: ({ fin }) => fin?.deviation_pct, type: 'percent', width: 13 },
+      { header: 'Alerta', value: ({ fin }) => (fin ? ITEM_ALERT_LABEL[fin.alert] : ''), width: 14 },
+      { header: 'Responsable', value: ({ it }) => (it.assigned_to ? profileName(it.assigned_to) : ''), width: 22 },
+    ]);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -109,11 +138,47 @@ const StaffProjects: React.FC<ProjectsViewProps> = ({
         </div>
       )}
 
+      {projects.length > 0 && (
+        <div className="flex flex-col md:flex-row md:items-center gap-3">
+          <select
+            aria-label="Filtrar por línea de servicio"
+            value={lineFilter}
+            onChange={(e) => setLineFilter(e.target.value)}
+            className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+          >
+            <option value="all">Todas las líneas de servicio</option>
+            {SERVICE_LINES.map((l) => (
+              <option key={l} value={l}>
+                {l}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Filtrar por tipología"
+            value={typologyFilter}
+            onChange={(e) => setTypologyFilter(e.target.value)}
+            className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+          >
+            <option value="all">Todas las tipologías</option>
+            {TYPOLOGIES.map((t) => (
+              <option key={t} value={t}>
+                {TYPOLOGY_LABEL[t]}
+              </option>
+            ))}
+          </select>
+          <span className="text-xs text-slate-500">
+            {shownProjects.length} de {projects.length} proyectos
+          </span>
+        </div>
+      )}
+
       {projects.length === 0 ? (
         <EmptyState text="Aún no hay proyectos. Crea el primero con “Nuevo proyecto”." />
+      ) : shownProjects.length === 0 ? (
+        <EmptyState text="Ningún proyecto de esa línea de servicio o tipología." />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
-          {projects.map((p) => {
+          {shownProjects.map((p) => {
             const f = financeById.get(p.id);
             const selected = p.id === active?.id;
             return (
@@ -139,7 +204,9 @@ const StaffProjects: React.FC<ProjectsViewProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="mt-2 text-xs text-slate-500">{p.service_line}</div>
+                <div className="mt-2 text-xs text-slate-500">
+                  {p.service_line} · <span className="text-slate-700">{typologyLabel(p.typology)}</span>
+                </div>
                 <div className="mt-1 flex items-center gap-1 text-xs text-slate-500">
                   <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   <span className="truncate">{p.location ?? 'Sin ubicación'}</span>
@@ -174,6 +241,21 @@ const StaffProjects: React.FC<ProjectsViewProps> = ({
               <h3 className="mt-0.5 font-display text-base font-semibold text-slate-900">Partidas — {active.name}</h3>
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setEditOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-lg cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" /> Editar proyecto
+              </button>
+              <button
+                type="button"
+                onClick={() => void exportItems()}
+                disabled={rows.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Exportar a Excel
+              </button>
               <SearchBox value={search} onChange={setSearch} />
               <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
                 {(['all', 'alert', 'ok'] as const).map((k) => (
@@ -235,7 +317,14 @@ const StaffProjects: React.FC<ProjectsViewProps> = ({
                           <div className="text-[11px] text-slate-500">× {formatPEN(it.unit_cost)}</div>
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono-num">{formatPEN(it.budget_amount)}</td>
-                        <td className="py-3.5 px-4 text-right font-mono-num font-semibold">{formatPct(it.progress_pct, 0)}</td>
+                        <td className="py-3.5 px-4 text-right font-mono-num font-semibold whitespace-nowrap">
+                          {formatPct(it.progress_pct, 0)}
+                          {it.executed_qty != null && (
+                            <div className="text-[11px] font-normal text-slate-500">
+                              {formatNumber(it.executed_qty, 2)} / {formatNumber(it.quantity, 2)} {it.unit}
+                            </div>
+                          )}
+                        </td>
                         <td className="py-3.5 px-4 text-right font-mono-num">{formatPEN(fin?.ev)}</td>
                         <td className="py-3.5 px-4 text-right font-mono-num">
                           {formatPEN(fin?.ac)}
@@ -281,6 +370,16 @@ const StaffProjects: React.FC<ProjectsViewProps> = ({
           await onDataMutated();
           onSelectProject(id);
           showToast(`Proyecto ${code} creado. Ahora importa su presupuesto.`);
+        }}
+      />
+      <NewProjectModal
+        isOpen={editOpen}
+        onClose={() => setEditOpen(false)}
+        residents={residents}
+        project={active ?? null}
+        onCreated={async (_id, code) => {
+          await onDataMutated();
+          showToast(`Proyecto ${code} actualizado (queda en auditoría).`);
         }}
       />
     </div>

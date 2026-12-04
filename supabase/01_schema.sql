@@ -28,7 +28,8 @@ create table public.projects (
   id                  uuid primary key default gen_random_uuid(),
   code                text not null unique,                       -- AP-2026-014
   name                text not null,
-  service_line        text not null,                              -- línea del brochure
+  service_line        text not null,                              -- línea de servicio del brochure (8)
+  typology            text not null default 'otra',               -- tipo de obra (portafolio del brochure)
   client              text not null,
   location            text,
   status              public.project_status not null default 'planificado',
@@ -39,7 +40,21 @@ create table public.projects (
   resident_id         uuid references public.profiles (id),
   created_by          uuid references public.profiles (id) default auth.uid(),
   created_at          timestamptz not null default now(),
-  updated_at          timestamptz not null default now()
+  updated_at          timestamptz not null default now(),
+  constraint projects_service_line_check check (service_line in (
+    'Diseño arquitectónico',
+    'Construcción de viviendas y edificios',
+    'Desarrollo de proyectos emblemáticos',
+    'Renovación y remodelación',
+    'Consultoría y gestión de proyectos',
+    'Construcción de espacios comerciales',
+    'Soluciones sostenibles',
+    'Servicios postventa')),
+  constraint projects_typology_check check (typology in (
+    'vivienda_unifamiliar', 'edificio_multifamiliar', 'edificio_mixto', 'casa_campo',
+    'comercial_retail', 'oficinas', 'educacion', 'salud',
+    'hotel', 'remodelacion_interiores', 'infraestructura_saneamiento', 'urbanizacion',
+    'otra'))
 );
 
 -- Partida = ACTIVIDAD de obra (se le mide % de avance). El tipo de costo va en cost_expenses.category
@@ -53,6 +68,7 @@ create table public.budget_items (
   unit_cost      numeric(14,2) not null check (unit_cost >= 0),
   budget_amount  numeric(14,2) generated always as (round(quantity * unit_cost, 2)) stored,
   progress_pct   numeric(5,2) not null default 0 check (progress_pct between 0 and 100), -- solo avance VALIDADO
+  executed_qty   numeric(14,3) check (executed_qty >= 0),  -- último metrado ejecutado VALIDADO (null si se reportó en %)
   assigned_to    uuid references public.profiles (id),
   created_at     timestamptz not null default now(),
   unique (project_id, code),
@@ -66,6 +82,7 @@ create table public.field_updates (
   reported_by            uuid not null references public.profiles (id) default auth.uid(),
   report_date            date not null default current_date,
   progress_pct_reported  numeric(5,2) not null check (progress_pct_reported between 0 and 100), -- acumulado
+  executed_qty           numeric(14,3) check (executed_qty >= 0), -- metrado ejecutado acumulado (null en partidas globales)
   crew                   text,                  -- cuadrilla (los obreros no tienen usuario)
   incident_type          public.incident_type,
   notes                  text,
@@ -168,6 +185,19 @@ create or replace function public.fn_touch() returns trigger language plpgsql as
 begin new.updated_at := now(); return new; end $$;
 create trigger trg_touch_projects before update on public.projects for each row execute function public.fn_touch();
 
+-- Si la partida tiene metrado ejecutado validado, su % siempre es ejecutado / metrado actual.
+-- Así, al cambiar el metrado (adicional o deductivo, reimportando el presupuesto) el avance se recalcula solo.
+create or replace function public.fn_budget_item_progress() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if new.executed_qty is not null then
+    new.progress_pct := least(100, round(100 * new.executed_qty / new.quantity, 2));
+  end if;
+  return new;
+end $$;
+create trigger trg_budget_item_progress before insert or update of quantity, executed_qty on public.budget_items
+  for each row execute function public.fn_budget_item_progress();
+
 -- 4.3 Regla de sobregiro: Finanzas no puede aprobar un gasto que deje la partida por encima de su presupuesto
 create or replace function public.check_item_budget(p_item uuid, p_amount numeric, p_exclude uuid default null)
 returns void language plpgsql stable security definer set search_path = public as $$
@@ -203,6 +233,20 @@ end $$;
 create trigger trg_expense_before_insert before insert on public.cost_expenses
   for each row execute function public.fn_expense_before_insert();
 
+-- % de avance = metrado ejecutado / metrado de la partida (no puede superar el metrado total)
+create or replace function public.progress_from_qty(p_item uuid, p_qty numeric) returns numeric
+language plpgsql stable security definer set search_path = public as $$
+declare v_qty numeric; v_unit text;
+begin
+  select quantity, unit into v_qty, v_unit from public.budget_items where id = p_item;
+  if v_qty is null then raise exception 'La partida no existe'; end if;
+  if p_qty < 0 or p_qty > v_qty then
+    raise exception 'El metrado ejecutado (%) debe estar entre 0 y el metrado de la partida (% %)', p_qty, v_qty, v_unit
+      using errcode = '23514';
+  end if;
+  return round(100 * p_qty / v_qty, 2);
+end $$;
+
 create or replace function public.fn_field_update_before_insert() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -210,6 +254,10 @@ begin
   new.reported_by := auth.uid();
   new.status := 'pendiente'; new.validated_by := null; new.validated_at := null; new.validation_comment := null;
   select project_id into new.project_id from public.budget_items where id = new.budget_item_id;
+  -- Avance por metrado: el % lo calcula la base a partir del metrado ejecutado
+  if new.executed_qty is not null then
+    new.progress_pct_reported := public.progress_from_qty(new.budget_item_id, new.executed_qty);
+  end if;
   return new;
 end $$;
 create trigger trg_field_update_before_insert before insert on public.field_updates
@@ -282,8 +330,8 @@ create or replace function public.validate_field_update(p_id uuid, p_status publ
 returns public.field_updates language plpgsql security definer set search_path = public as $$
 declare r public.field_updates;
 begin
-  if public.current_app_role() is distinct from 'finanzas' then
-    raise exception 'Solo Finanzas valida reportes de campo' using errcode = '42501'; end if;
+  if public.current_app_role() not in ('finanzas', 'gerencia') then
+    raise exception 'Solo Finanzas o Gerencia validan reportes de campo' using errcode = '42501'; end if;
   if p_status not in ('validado', 'observado') then raise exception 'Estado no permitido: %', p_status; end if;
   update public.field_updates
      set status = p_status, validated_by = auth.uid(), validated_at = now(), validation_comment = p_comment
@@ -291,22 +339,29 @@ begin
   returning * into r;
   if not found then raise exception 'El reporte no existe o no está pendiente'; end if;
   if p_status = 'validado' then
-    update public.budget_items bi set progress_pct = (
-      select f.progress_pct_reported from public.field_updates f
-       where f.budget_item_id = r.budget_item_id and f.status = 'validado'
-       order by f.report_date desc, f.validated_at desc limit 1)
-    where bi.id = r.budget_item_id;
+    -- El último reporte validado fija el avance de la partida (en metrado si lo trae; si no, en %)
+    update public.budget_items bi
+       set executed_qty = last.executed_qty,
+           progress_pct = case when last.executed_qty is null then last.progress_pct_reported else bi.progress_pct end
+      from (select f.executed_qty, f.progress_pct_reported from public.field_updates f
+             where f.budget_item_id = r.budget_item_id and f.status = 'validado'
+             order by f.report_date desc, f.validated_at desc limit 1) last
+     where bi.id = r.budget_item_id;
   end if;
   return r;
 end $$;
 
 -- 6.3 Campo corrige un reporte observado y lo reenvía
-create or replace function public.resubmit_field_update(p_id uuid, p_progress numeric, p_notes text, p_photo_urls text[])
+create or replace function public.resubmit_field_update(p_id uuid, p_progress numeric, p_notes text, p_photo_urls text[],
+                                                        p_executed_qty numeric default null)
 returns public.field_updates language plpgsql security definer set search_path = public as $$
-declare r public.field_updates;
+declare r public.field_updates; v_pct numeric := p_progress;
 begin
+  if p_executed_qty is not null then
+    select public.progress_from_qty(f.budget_item_id, p_executed_qty) into v_pct from public.field_updates f where f.id = p_id;
+  end if;
   update public.field_updates
-     set status = 'pendiente', progress_pct_reported = p_progress, notes = p_notes,
+     set status = 'pendiente', progress_pct_reported = coalesce(v_pct, p_progress), executed_qty = p_executed_qty, notes = p_notes,
          photo_urls = photo_urls || coalesce(p_photo_urls, '{}'), validated_by = null, validated_at = null
    where id = p_id and reported_by = auth.uid() and status = 'observado'
   returning * into r;
@@ -395,7 +450,8 @@ select bi.id, bi.project_id, p.code as project_code, bi.code, bi.description,
          when (coalesce(e.ac, 0) - bi.budget_amount * bi.progress_pct / 100)
               / nullif(bi.budget_amount * bi.progress_pct / 100, 0) * 100 >= p.alert_threshold_pct then 'desviacion'
          when coalesce(e.ac, 0) >= 0.85 * bi.budget_amount and bi.progress_pct < 100 then 'preventiva'
-         else 'ok' end as alert
+         else 'ok' end as alert,
+       bi.unit, bi.quantity
   from public.budget_items bi
   join public.projects p on p.id = bi.project_id
   left join exp e on e.budget_item_id = bi.id
@@ -472,3 +528,5 @@ grant select on public.v_campo_projects, public.v_campo_items, public.v_item_fin
                 public.v_project_finance, public.v_project_margins, public.v_delegation to authenticated;
 revoke execute on all functions in schema public from public, anon;
 grant execute on all functions in schema public to authenticated;
+-- progress_from_qty solo la usan el trigger y la RPC (security definer): no se expone como API
+revoke execute on function public.progress_from_qty(uuid, numeric) from authenticated;

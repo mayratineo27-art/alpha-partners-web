@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Upload, X } fro
 import { importBudget } from '../services/api';
 import type { BudgetImportPreviewRow, Project } from '../types/database';
 import { parseBudgetText, SAMPLE_BUDGET_CSV } from '../utils/budgetImport';
+import { downloadXlsx, readXlsxAsTsv } from '../utils/excel';
 import { formatNumber, formatPEN } from '../utils/formatters';
 
 interface CsvImportModalProps {
@@ -44,8 +45,14 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (/\.xlsx?$/i.test(file.name)) {
-      setError('Para .xlsx: en Excel usa “Guardar como → CSV (delimitado por comas)” o copia las filas y pégalas abajo.');
+    if (/\.xls$/i.test(file.name)) {
+      setError('El formato .xls (Excel 97-2003) no es compatible: guárdalo como .xlsx o CSV.');
+      return;
+    }
+    if (/\.xlsx$/i.test(file.name)) {
+      readXlsxAsTsv(file)
+        .then((text) => update(text, file.name))
+        .catch(() => setError('No se pudo leer el archivo .xlsx. Revisa que no esté protegido ni dañado.'));
       return;
     }
     const reader = new FileReader();
@@ -53,14 +60,16 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
     reader.readAsText(file, 'utf-8');
   };
 
+  /** Plantilla estándar .xlsx con las columnas que reconoce el importador. */
   const downloadTemplate = () => {
-    const blob = new Blob(['﻿' + SAMPLE_BUDGET_CSV], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'plantilla_presupuesto_alpha_partners.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    const sample = parseBudgetText(SAMPLE_BUDGET_CSV);
+    void downloadXlsx('plantilla_presupuesto_alpha_partners.xlsx', 'Presupuesto', sample, [
+      { header: 'codigo', value: (r) => r.code, width: 10 },
+      { header: 'descripcion', value: (r) => r.description, width: 40 },
+      { header: 'unidad', value: (r) => r.unit, width: 10 },
+      { header: 'metrado', value: (r) => r.quantity, type: 'number', width: 12 },
+      { header: 'precio_unitario', value: (r) => r.unit_cost, type: 'money', width: 16 },
+    ]);
   };
 
   const valid = rows.filter((r) => r.isValid);
@@ -124,8 +133,8 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             </div>
             <div className="flex flex-wrap items-end gap-2.5">
               <label className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg cursor-pointer whitespace-nowrap">
-                <Upload className="w-4 h-4" /> Subir CSV
-                <input type="file" accept=".csv,.txt,.xlsx,.xls" onChange={handleFile} className="hidden" />
+                <Upload className="w-4 h-4" /> Subir Excel o CSV
+                <input type="file" accept=".xlsx,.csv,.txt,.xls" onChange={handleFile} className="hidden" />
               </label>
               <button
                 type="button"
@@ -139,7 +148,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                 onClick={downloadTemplate}
                 className="inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
               >
-                <Download className="w-3.5 h-3.5" /> Plantilla
+                <Download className="w-3.5 h-3.5" /> Plantilla .xlsx
               </button>
             </div>
           </div>

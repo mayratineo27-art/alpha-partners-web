@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Ban, CheckCircle2, Plus, Search, ShieldAlert, XCircle } from 'lucide-react';
+import { AlertTriangle, Ban, CheckCircle2, Download, Plus, Search, ShieldAlert, XCircle } from 'lucide-react';
 import { annulExpense, createExpense, isOverBudgetError, reviewExpense } from '../services/api';
 import type { ViewProps } from '../types/app';
 import type { CostExpense, DocType, ExpenseCategory, ExpenseStatus, NewExpenseInput } from '../types/database';
@@ -14,6 +14,7 @@ import {
   itemAlertClass,
   todayISO,
 } from '../utils/formatters';
+import { datedFileName, downloadXlsx } from '../utils/excel';
 
 type Feedback = { type: 'success' | 'warning' | 'error'; text: string } | null;
 
@@ -149,6 +150,24 @@ export const ExpensesView: React.FC<ViewProps> = ({ currentUser, data, profileNa
     return !q || x.supplier.toLowerCase().includes(q) || x.doc_number.toLowerCase().includes(q);
   });
   const pendingCount = data.expenses.filter((x) => x.status === 'pendiente').length;
+
+  /** Exporta a Excel los gastos que se ven en la lista (respeta el filtro y la búsqueda). */
+  const exportExpenses = () =>
+    downloadXlsx(datedFileName('gastos'), 'Gastos', list, [
+      { header: 'Fecha', value: (x) => x.expense_date, type: 'date', width: 12 },
+      { header: 'Proyecto', value: (x) => projectLabel.get(x.project_id) ?? '', width: 14 },
+      { header: 'Partida', value: (x) => itemLabel.get(x.budget_item_id) ?? '', width: 36 },
+      { header: 'Categoría', value: (x) => EXPENSE_CATEGORY_LABEL[x.category], width: 14 },
+      { header: 'Proveedor', value: (x) => x.supplier, width: 28 },
+      { header: 'RUC', value: (x) => x.supplier_ruc, width: 13 },
+      { header: 'Comprobante', value: (x) => DOC_TYPE_LABEL[x.doc_type], width: 13 },
+      { header: 'N° comprobante', value: (x) => x.doc_number, width: 16 },
+      { header: 'Monto S/ (sin IGV)', value: (x) => x.amount, type: 'money', width: 18 },
+      { header: 'Estado', value: (x) => EXPENSE_STATUS_LABEL[x.status], width: 12 },
+      { header: 'Registrado por', value: (x) => profileName(x.registered_by), width: 22 },
+      { header: 'Revisado por', value: (x) => (x.approved_by ? profileName(x.approved_by) : ''), width: 22 },
+      { header: 'Motivo', value: (x) => x.rejection_reason, width: 30 },
+    ]);
 
   const act = async (x: CostExpense, kind: 'aprobar' | 'rechazar' | 'anular') => {
     if ((kind === 'rechazar' || kind === 'anular') && !reason.trim()) {
@@ -322,6 +341,16 @@ export const ExpensesView: React.FC<ViewProps> = ({ currentUser, data, profileNa
             <p className="text-xs text-slate-500 mt-0.5">{pendingCount} pendientes de aprobación</p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
+            {!isCampo && (
+              <button
+                type="button"
+                onClick={() => void exportExpenses()}
+                disabled={list.length === 0}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 disabled:opacity-50 rounded-lg cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Exportar a Excel
+              </button>
+            )}
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input

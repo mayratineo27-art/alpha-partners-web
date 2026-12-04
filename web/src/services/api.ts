@@ -67,13 +67,22 @@ export async function signOut(): Promise<void> {
   await supabase.auth.signOut();
 }
 
-export async function getMyProfile(): Promise<Profile | null> {
-  const { data: auth } = await supabase.auth.getUser();
-  if (!auth.user) return null;
+/**
+ * Perfil (rol) del usuario. Con `userId` (el de la sesión) no hace otra llamada a Auth.
+ * Devuelve null solo si la consulta funcionó y no hay fila; cualquier otro problema se lanza como error.
+ */
+export async function getMyProfile(userId?: string): Promise<Profile | null> {
+  let id = userId;
+  if (!id) {
+    const { data: auth, error: authError } = await supabase.auth.getUser();
+    if (authError) throw new Error(`No se pudo verificar la sesión: ${authError.message}`);
+    if (!auth.user) return null;
+    id = auth.user.id;
+  }
   const { data, error } = await supabase
     .from('profiles')
     .select('*')
-    .eq('id', auth.user.id)
+    .eq('id', id)
     .maybeSingle();
   if (error) fail(error);
   return (data as Profile | null) ?? null;
@@ -123,6 +132,23 @@ export async function getProjects(): Promise<Project[]> {
 
 export async function createProject(input: NewProjectInput): Promise<Project> {
   const { data, error } = await supabase.from('projects').insert(input).select().single();
+  if (error) fail(error);
+  return data as Project;
+}
+
+/** Staff edita datos y estado del proyecto. El código no cambia. Queda en auditoría (trigger). */
+export async function updateProject(id: string, input: Omit<NewProjectInput, 'code'>): Promise<Project> {
+  const { data, error } = await supabase
+    .from('projects')
+    .update({
+      ...input,
+      location: input.location ?? null,
+      start_date: input.start_date ?? null,
+      end_date_planned: input.end_date_planned ?? null,
+    })
+    .eq('id', id)
+    .select()
+    .single();
   if (error) fail(error);
   return data as Project;
 }
@@ -186,7 +212,7 @@ export async function createFieldUpdate(input: NewFieldUpdateInput): Promise<voi
   if (error) fail(error);
 }
 
-/** Solo finanzas. 'observado' exige comentario. */
+/** Finanzas o Gerencia. 'observado' exige comentario. */
 export async function validateFieldUpdate(
   id: string,
   status: Extract<FieldStatus, 'validado' | 'observado'>,
@@ -200,18 +226,21 @@ export async function validateFieldUpdate(
   if (error) fail(error);
 }
 
-/** Campo (autor) corrige un reporte observado. */
+/** Campo (autor) corrige un reporte observado (en % o, si la partida tiene metrado, en metrado ejecutado). */
 export async function resubmitFieldUpdate(
   id: string,
   progress: number,
   notes: string,
   photoUrls: string[] = [],
+  executedQty?: number | null,
 ): Promise<void> {
   const { error } = await supabase.rpc('resubmit_field_update', {
     p_id: id,
     p_progress: progress,
     p_notes: notes,
     p_photo_urls: photoUrls,
+    // Partidas con metrado: la base calcula el % a partir del metrado ejecutado
+    ...(executedQty != null ? { p_executed_qty: executedQty } : {}),
   });
   if (error) fail(error);
 }

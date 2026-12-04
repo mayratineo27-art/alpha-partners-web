@@ -1,32 +1,44 @@
 import React, { useState } from 'react';
-import { AlertTriangle, ArrowRight, Building2, Lock, Mail, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Lock, Mail, ShieldCheck } from 'lucide-react';
 import { signIn } from '../services/api';
+import loginBg from '../assets/login-bg.jpg';
+import logoMark from '../assets/logo-mark.png';
 
-/** Cuentas de demostración creadas en Supabase Auth (ver 02_seed.sql). Solo rellenan el correo. */
-const DEMO_ACCOUNTS = [
-  {
-    email: 'gerencia@alphapartners.test',
-    label: 'Gerencia General',
-    summary: 'Tablero ejecutivo, márgenes, alertas ≥ 5 %, decisiones y auditoría.',
-  },
-  {
-    email: 'finanzas@alphapartners.test',
-    label: 'Finanzas',
-    summary: 'Proyectos, importación de presupuesto, gastos y validación de reportes.',
-  },
-  {
-    email: 'residente1@alphapartners.test',
-    label: 'Campo · Residente 1',
-    summary: 'Sus obras y partidas, reporte de avance e incidencias. Sin montos.',
-  },
-  {
-    email: 'residente2@alphapartners.test',
-    label: 'Campo · Residente 2',
-    summary: 'Sus obras y partidas, reporte de avance e incidencias. Sin montos.',
-  },
-];
+/**
+ * Cuentas de demostración creadas en Supabase Auth (ver 02_seed.sql). Solo rellenan el correo.
+ * Se muestran únicamente en desarrollo (`npm run dev`): en producción no se listan usuarios.
+ */
+const DEMO_ACCOUNTS = import.meta.env.DEV
+  ? [
+    {
+      email: 'gerencia@alphapartners.test',
+      label: 'Gerencia General',
+      summary: 'Tablero ejecutivo, márgenes, alertas ≥ 5 %, decisiones y auditoría.',
+    },
+    {
+      email: 'finanzas@alphapartners.test',
+      label: 'Finanzas',
+      summary: 'Proyectos, importación de presupuesto, gastos y validación de reportes.',
+    },
+    {
+      email: 'residente1@alphapartners.test',
+      label: 'Campo · Residente 1',
+      summary: 'Sus obras y partidas, reporte de avance e incidencias. Sin montos.',
+    },
+    {
+      email: 'residente2@alphapartners.test',
+      label: 'Campo · Residente 2',
+      summary: 'Sus obras y partidas, reporte de avance e incidencias. Sin montos.',
+    },
+  ]
+  : [];
 
-export const LoginScreen: React.FC = () => {
+interface LoginScreenProps {
+  /** Por defecto solo en desarrollo. */
+  showDemoAccounts?: boolean;
+}
+
+export const LoginScreen: React.FC<LoginScreenProps> = ({ showDemoAccounts = import.meta.env.DEV }) => {
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [error, setError] = useState<string>('');
@@ -55,7 +67,7 @@ export const LoginScreen: React.FC = () => {
       {/* Panel de marca */}
       <div className="relative overflow-hidden lg:w-5/12 bg-slate-900 text-white p-8 sm:p-12 lg:p-14 flex flex-col justify-between">
         <img
-          src="/login-bg.jpg"
+          src={loginBg}
           alt=""
           aria-hidden="true"
           className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-center opacity-40"
@@ -67,8 +79,12 @@ export const LoginScreen: React.FC = () => {
 
         <div className="relative z-10">
           <div className="flex items-center gap-3 text-slate-200">
-            <div className="w-9 h-9 rounded-lg bg-slate-800/80 backdrop-blur-sm border border-slate-700/80 flex items-center justify-center">
-              <Building2 className="w-5 h-5 text-white" />
+            <div className="w-10 h-10 rounded-lg bg-white p-1 shadow-sm flex items-center justify-center shrink-0 overflow-hidden">
+              <img
+                src={logoMark}
+                alt="Alpha Partners Perú"
+                className="w-full h-full object-contain"
+              />
             </div>
             <span className="font-display text-lg font-semibold tracking-tight text-white">
               Alpha Partners Perú S.A.C.
@@ -166,7 +182,8 @@ export const LoginScreen: React.FC = () => {
             </button>
           </form>
 
-          {/* Accesos rápidos para la demo del piloto */}
+          {/* Accesos rápidos para la demo del piloto (solo en desarrollo) */}
+          {showDemoAccounts && (
           <div className="mt-8 pt-6 border-t border-slate-200">
             <p className="text-xs font-medium text-slate-500 mb-3">
               Cuentas del piloto (datos simulados) — elige una y escribe su contraseña
@@ -196,6 +213,7 @@ export const LoginScreen: React.FC = () => {
               })}
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>

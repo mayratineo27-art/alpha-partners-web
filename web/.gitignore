@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Pruebas
+coverage/
+test-results/
+playwright-report/
+blob-report/

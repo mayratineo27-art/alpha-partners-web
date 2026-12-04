@@ -9,20 +9,29 @@ import {
 } from '../services/api';
 import type { ViewProps } from '../types/app';
 import type { FieldStatus, FieldUpdate, IncidentType } from '../types/database';
-import { FIELD_STATUS_LABEL, formatDateTime, formatPct, INCIDENT_LABEL } from '../utils/formatters';
+import { FIELD_STATUS_LABEL, formatDateTime, formatNumber, formatPct, INCIDENT_LABEL } from '../utils/formatters';
+import { compressImage, formatBytes } from '../utils/image';
+import { isMeasurable, pctFromQty, qtyError, qtyFromPct } from '../utils/progress';
 
 type Feedback = { type: 'success' | 'error'; text: string } | null;
 
 export const FieldTrackingView: React.FC<ViewProps> = ({ currentUser, data, profileName, onDataMutated }) => {
   const role = currentUser.role;
   const isCampo = role === 'campo';
-  const canValidate = role === 'finanzas'; // la RPC validate_field_update solo acepta Finanzas
+  const canValidate = role === 'finanzas' || role === 'gerencia'; // la RPC validate_field_update acepta Finanzas y Gerencia
 
   // Etiquetas de partida/proyecto según lo que el rol puede leer
   const itemInfo = useMemo(() => {
-    const map = new Map<string, { label: string; progress: number }>();
-    if (isCampo) data.campoItems.forEach((i) => map.set(i.id, { label: `${i.code} ${i.description}`, progress: i.progress_pct }));
-    else data.itemFinance.forEach((i) => map.set(i.id, { label: `${i.code} ${i.description}`, progress: i.progress_pct }));
+    const map = new Map<string, { label: string; progress: number; unit: string; quantity: number; measurable: boolean }>();
+    (isCampo ? data.campoItems : data.itemFinance).forEach((i) =>
+      map.set(i.id, {
+        label: `${i.code} ${i.description}`,
+        progress: i.progress_pct,
+        unit: i.unit ?? '',
+        quantity: Number(i.quantity ?? 0),
+        measurable: isMeasurable(i.unit, i.quantity),
+      }),
+    );
     return map;
   }, [isCampo, data.campoItems, data.itemFinance]);
 
@@ -32,10 +41,11 @@ export const FieldTrackingView: React.FC<ViewProps> = ({ currentUser, data, prof
     return map;
   }, [isCampo, data.campoProjects, data.projects]);
 
-  const [statusFilter, setStatusFilter] = useState<'all' | FieldStatus>(canValidate ? 'pendiente' : 'all');
+  const [statusFilter, setStatusFilter] = useState<'all' | FieldStatus>(role === 'finanzas' ? 'pendiente' : 'all');
   const [actionId, setActionId] = useState<string | null>(null);
   const [comment, setComment] = useState('');
   const [resubPct, setResubPct] = useState(0);
+  const [resubQty, setResubQty] = useState('');
   const [actionError, setActionError] = useState('');
 
   const updates = data.fieldUpdates.filter((u) => statusFilter === 'all' || u.status === statusFilter);
@@ -61,9 +71,21 @@ export const FieldTrackingView: React.FC<ViewProps> = ({ currentUser, data, prof
       setActionError('Explica la corrección en las notas.');
       return;
     }
+    const info = itemInfo.get(u.budget_item_id);
+    let pct = resubPct;
+    let qty: number | null = null;
+    if (info?.measurable) {
+      qty = Number(resubQty);
+      const err = resubQty.trim() === '' ? qtyError(Number.NaN, info.quantity, info.unit) : qtyError(qty, info.quantity, info.unit);
+      if (err) {
+        setActionError(err);
+        return;
+      }
+      pct = pctFromQty(qty, info.quantity);
+    }
     try {
       setActionError('');
-      await resubmitFieldUpdate(u.id, resubPct, comment.trim());
+      await resubmitFieldUpdate(u.id, pct, comment.trim(), [], qty);
       setActionId(null);
       setComment('');
       await onDataMutated();
@@ -83,13 +105,11 @@ export const FieldTrackingView: React.FC<ViewProps> = ({ currentUser, data, prof
       <div>
         <p className="text-xs font-medium text-slate-500">
           {isCampo
-            ? 'Registro rápido desde obra · el avance cuenta cuando Finanzas lo valida'
-            : canValidate
-              ? 'Valida u observa los reportes; solo el avance validado actualiza las partidas'
-              : 'Consulta del avance reportado y su validación'}
+            ? 'Registro rápido desde obra · el avance cuenta cuando Finanzas o Gerencia lo validan'
+            : 'Valida u observa los reportes; solo el avance validado actualiza las partidas'}
         </p>
         <h2 className="mt-1 font-display text-2xl font-semibold text-slate-900">
-          {isCampo ? 'Reportar Avance' : canValidate ? 'Validación de Avance' : 'Avance de Campo'}
+          {isCampo ? 'Reportar Avance' : role === 'finanzas' ? 'Validación de Avance' : 'Avance de Campo'}
         </h2>
       </div>
 
@@ -163,6 +183,11 @@ export const FieldTrackingView: React.FC<ViewProps> = ({ currentUser, data, prof
                         <span className="text-slate-400">{formatPct(info?.progress ?? null, 0)}</span>
                         <span className="mx-1 text-slate-400">→</span>
                         <span className="font-semibold text-slate-900">{formatPct(u.progress_pct_reported, 0)}</span>
+                        {u.executed_qty != null && info && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {formatNumber(u.executed_qty)} / {formatNumber(info.quantity)} {info.unit}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 max-w-md space-y-1">
                         {u.crew && (
@@ -241,14 +266,32 @@ export const FieldTrackingView: React.FC<ViewProps> = ({ currentUser, data, prof
                         {isCampo && isMine && u.status === 'observado' &&
                           (open ? (
                             <div className="space-y-2 min-w-[220px] text-left">
-                              <input
-                                type="number"
-                                min={0}
-                                max={100}
-                                value={resubPct}
-                                onChange={(e) => setResubPct(Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
-                                className="w-full px-2.5 py-1.5 text-xs font-mono-num bg-white border border-slate-200 rounded-md"
-                              />
+                              {info?.measurable ? (
+                                <label className="block text-[11px] text-slate-500">
+                                  Metrado ejecutado acumulado (de {formatNumber(info.quantity)} {info.unit})
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={info.quantity}
+                                    step="any"
+                                    inputMode="decimal"
+                                    aria-label={`Metrado ejecutado (${info.unit})`}
+                                    value={resubQty}
+                                    onChange={(e) => setResubQty(e.target.value)}
+                                    className="mt-1 w-full px-2.5 py-1.5 text-xs font-mono-num bg-white border border-slate-200 rounded-md"
+                                  />
+                                </label>
+                              ) : (
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  aria-label="Avance (%)"
+                                  value={resubPct}
+                                  onChange={(e) => setResubPct(Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
+                                  className="w-full px-2.5 py-1.5 text-xs font-mono-num bg-white border border-slate-200 rounded-md"
+                                />
+                              )}
                               <input
                                 type="text"
                                 value={comment}
@@ -271,6 +314,13 @@ export const FieldTrackingView: React.FC<ViewProps> = ({ currentUser, data, prof
                               onClick={() => {
                                 setActionId(u.id);
                                 setResubPct(Number(u.progress_pct_reported));
+                                setResubQty(
+                                  u.executed_qty != null
+                                    ? String(u.executed_qty)
+                                    : info?.measurable
+                                      ? String(qtyFromPct(u.progress_pct_reported, info.quantity))
+                                      : '',
+                                );
                                 setComment(u.notes ?? '');
                                 setActionError('');
                               }}
@@ -313,26 +363,66 @@ const ReportForm: React.FC<{ data: ViewProps['data']; onDone: () => Promise<void
   const [projectId, setProjectId] = useState(campoProjects[0]?.id ?? '');
   const items = campoItems.filter((i) => i.project_id === projectId);
   const [itemId, setItemId] = useState('');
-  const [progress, setProgress] = useState(0);
+  const [progress, setProgress] = useState(0); // partidas globales: % directo
+  const [qty, setQty] = useState(''); // partidas con metrado: metrado ejecutado acumulado
   const [crew, setCrew] = useState('');
   const [incident, setIncident] = useState<IncidentType | ''>('');
   const [notes, setNotes] = useState('');
-  const [photo, setPhoto] = useState<File | null>(null);
+  const [photo, setPhoto] = useState<File | null>(null); // ya comprimida, lista para subir
+  const [photoInfo, setPhotoInfo] = useState<{ preview: string; originalSize: number } | null>(null);
+  const [processingPhoto, setProcessingPhoto] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<Feedback>(null);
+
+  // Libera la miniatura anterior de la memoria del navegador
+  useEffect(() => () => {
+    if (photoInfo) URL.revokeObjectURL(photoInfo.preview);
+  }, [photoInfo]);
+
+  const clearPhoto = () => {
+    setPhoto(null);
+    setPhotoInfo(null);
+  };
+
+  const handlePhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // permite volver a elegir la misma foto
+    if (!file) return;
+    setProcessingPhoto(true);
+    setFeedback(null);
+    try {
+      const ready = await compressImage(file);
+      setPhoto(ready);
+      setPhotoInfo({ preview: URL.createObjectURL(ready), originalSize: file.size });
+    } catch (err) {
+      clearPhoto();
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'No se pudo procesar la foto.' });
+    } finally {
+      setProcessingPhoto(false);
+    }
+  };
 
   useEffect(() => {
     if (!campoProjects.some((p) => p.id === projectId)) setProjectId(campoProjects[0]?.id ?? '');
   }, [campoProjects, projectId]);
 
+  /** Precarga el último avance validado de la partida (en % o en metrado). */
+  const loadItem = (it: (typeof items)[number] | undefined) => {
+    setItemId(it?.id ?? '');
+    setProgress(Number(it?.progress_pct ?? 0));
+    setQty(it ? String(qtyFromPct(it.progress_pct, it.quantity)) : '');
+  };
+
   useEffect(() => {
-    const first = items.find((i) => i.id === itemId) ?? items[0];
-    setItemId(first?.id ?? '');
-    setProgress(Number(first?.progress_pct ?? 0));
+    loadItem(items.find((i) => i.id === itemId) ?? items[0]);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, campoItems]);
 
   const active = items.find((i) => i.id === itemId);
+  const measurable = !!active && isMeasurable(active.unit, active.quantity);
+  const qtyNum = qty.trim() === '' ? Number.NaN : Number(qty);
+  const qtyMsg = measurable && active ? qtyError(qtyNum, Number(active.quantity), active.unit) : null;
+  const pct = measurable && active ? (qtyMsg ? null : pctFromQty(qtyNum, Number(active.quantity))) : progress;
 
   if (campoProjects.length === 0) {
     return (
@@ -345,6 +435,10 @@ const ReportForm: React.FC<{ data: ViewProps['data']; onDone: () => Promise<void
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!itemId) return;
+    if (qtyMsg || pct === null) {
+      setFeedback({ type: 'error', text: qtyMsg ?? 'Revisa el avance.' });
+      return;
+    }
     if (!notes.trim()) {
       setFeedback({ type: 'error', text: 'Describe brevemente el trabajo ejecutado.' });
       return;
@@ -357,7 +451,8 @@ const ReportForm: React.FC<{ data: ViewProps['data']; onDone: () => Promise<void
       await createFieldUpdate({
         project_id: projectId,
         budget_item_id: itemId,
-        progress_pct_reported: progress,
+        progress_pct_reported: pct,
+        ...(measurable ? { executed_qty: qtyNum } : {}),
         crew: crew.trim() || undefined,
         incident_type: incident || null,
         notes: notes.trim(),
@@ -365,8 +460,8 @@ const ReportForm: React.FC<{ data: ViewProps['data']; onDone: () => Promise<void
       });
       setNotes('');
       setIncident('');
-      setPhoto(null);
-      setFeedback({ type: 'success', text: 'Reporte enviado. Queda pendiente hasta que Finanzas lo valide.' });
+      clearPhoto();
+      setFeedback({ type: 'success', text: 'Reporte enviado. Queda pendiente hasta que Finanzas o Gerencia lo validen.' });
       await onDone();
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'No se pudo enviar el reporte.' });
@@ -405,11 +500,7 @@ const ReportForm: React.FC<{ data: ViewProps['data']; onDone: () => Promise<void
             <label className="block text-xs font-medium text-slate-700 mb-1.5">2. Partida</label>
             <select
               value={itemId}
-              onChange={(e) => {
-                setItemId(e.target.value);
-                const it = items.find((i) => i.id === e.target.value);
-                setProgress(Number(it?.progress_pct ?? 0));
-              }}
+              onChange={(e) => loadItem(items.find((i) => i.id === e.target.value))}
               className={input}
             >
               {items.map((i) => (
@@ -422,36 +513,74 @@ const ReportForm: React.FC<{ data: ViewProps['data']; onDone: () => Promise<void
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5 items-start">
-          <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
-            <div className="flex items-center justify-between">
-              <label htmlFor="progress" className="text-xs font-medium text-slate-700">
-                3. Avance acumulado de la partida
-              </label>
-              <span className="font-mono-num text-lg font-semibold text-slate-900">{progress}%</span>
+          {measurable && active ? (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="executed-qty" className="text-xs font-medium text-slate-700">
+                  3. Metrado ejecutado acumulado ({active.unit})
+                </label>
+                <span className="font-mono-num text-lg font-semibold text-slate-900">{formatPct(pct, 1)}</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <input
+                  id="executed-qty"
+                  type="number"
+                  min={0}
+                  max={active.quantity}
+                  step="any"
+                  inputMode="decimal"
+                  value={qty}
+                  onChange={(e) => setQty(e.target.value)}
+                  className="flex-1 min-h-[44px] px-3 py-2 text-sm text-right font-mono-num bg-white border border-slate-200 rounded-lg"
+                />
+                <span className="text-sm text-slate-600 font-mono-num whitespace-nowrap">
+                  de {formatNumber(active.quantity)} {active.unit}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Mide en obra todo lo ejecutado hasta hoy (no solo lo del día). El sistema calcula el porcentaje.
+              </p>
+              {qtyMsg && qty.trim() !== '' && <p className="text-[11px] text-red-700">{qtyMsg}</p>}
+              {!qtyMsg && pct !== null && pct < Number(active.progress_pct) && (
+                <p className="text-[11px] text-amber-700">Es menor al avance validado; explica el motivo en las notas.</p>
+              )}
             </div>
-            <div className="flex items-center gap-4">
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={progress}
-                onChange={(e) => setProgress(Number(e.target.value))}
-                className="flex-1 h-2.5 accent-slate-900 cursor-pointer"
-              />
-              <input
-                id="progress"
-                type="number"
-                min={0}
-                max={100}
-                value={progress}
-                onChange={(e) => setProgress(Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
-                className="w-20 min-h-[44px] px-3 py-2 text-sm text-right font-mono-num bg-white border border-slate-200 rounded-lg"
-              />
+          ) : (
+            <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+              <div className="flex items-center justify-between">
+                <label htmlFor="progress" className="text-xs font-medium text-slate-700">
+                  3. Avance acumulado de la partida (%)
+                </label>
+                <input
+                  id="progress"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={progress}
+                  onChange={(e) => setProgress(Math.min(100, Math.max(0, Number(e.target.value) || 0)))}
+                  className="w-24 min-h-[44px] px-3 py-2 text-sm text-right font-mono-num bg-white border border-slate-200 rounded-lg"
+                />
+              </div>
+              <div className="flex gap-2" role="group" aria-label="Hitos de avance">
+                {[25, 50, 75, 100].map((h) => (
+                  <button
+                    key={h}
+                    type="button"
+                    onClick={() => setProgress(h)}
+                    className={`flex-1 min-h-[40px] text-xs font-medium rounded-lg border cursor-pointer ${
+                      progress === h ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    {h} %
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500">Partida global: reporta el hito alcanzado (sin metrado que medir).</p>
+              {active && progress < Number(active.progress_pct) && (
+                <p className="text-[11px] text-amber-700">Es menor al avance validado; explica el motivo en las notas.</p>
+              )}
             </div>
-            {active && progress < Number(active.progress_pct) && (
-              <p className="text-[11px] text-amber-700">Es menor al avance validado; explica el motivo en las notas.</p>
-            )}
-          </div>
+          )}
           <div className="space-y-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">4. Cuadrilla (los obreros no tienen usuario)</label>
@@ -487,11 +616,29 @@ const ReportForm: React.FC<{ data: ViewProps['data']; onDone: () => Promise<void
           </div>
           <div className="md:col-span-4">
             <label className="block text-xs font-medium text-slate-700 mb-1.5">7. Foto (opcional)</label>
-            <label className="flex items-center gap-2 min-h-[44px] px-3.5 py-2.5 border border-dashed border-slate-300 rounded-lg cursor-pointer hover:bg-slate-50 text-sm text-slate-600">
-              <Camera className="w-4 h-4" />
-              <span className="truncate">{photo ? photo.name : 'Tomar o elegir foto'}</span>
-              <input type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => setPhoto(e.target.files?.[0] ?? null)} />
-            </label>
+            {photo && photoInfo ? (
+              <div className="flex items-center gap-3 p-2 border border-slate-200 rounded-lg">
+                <img src={photoInfo.preview} alt="Vista previa de la foto" className="w-20 h-20 object-cover rounded-md bg-slate-100 shrink-0" />
+                <div className="min-w-0 space-y-1">
+                  <div className="text-xs font-medium text-slate-900 truncate">{photo.name}</div>
+                  <div className="text-[11px] text-slate-500 font-mono-num" data-testid="photo-size">
+                    {photoInfo.originalSize === photo.size
+                      ? formatBytes(photo.size)
+                      : `${formatBytes(photoInfo.originalSize)} → ${formatBytes(photo.size)}`}
+                  </div>
+                  <button type="button" onClick={clearPhoto} className="text-xs font-medium text-red-700 hover:underline cursor-pointer">
+                    Quitar foto
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <label className="flex items-center gap-2 min-h-[44px] px-3.5 py-2.5 border border-dashed border-slate-300 rounded-lg cursor-pointer hover:bg-slate-50 text-sm text-slate-600">
+                <Camera className="w-4 h-4" />
+                <span className="truncate">{processingPhoto ? 'Comprimiendo foto…' : 'Tomar o elegir foto'}</span>
+                <input type="file" accept="image/*" capture="environment" className="hidden" onChange={handlePhoto} />
+              </label>
+            )}
+            <p className="mt-1 text-[11px] text-slate-500">Se reduce a 1280 px y menos de 450 KB antes de enviarla.</p>
           </div>
         </div>
 
@@ -509,7 +656,7 @@ const ReportForm: React.FC<{ data: ViewProps['data']; onDone: () => Promise<void
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={submitting || !itemId}
+            disabled={submitting || processingPhoto || !itemId}
             className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 rounded-lg cursor-pointer"
           >
             <Send className="w-4 h-4" /> {submitting ? 'Enviando…' : 'Enviar reporte'}

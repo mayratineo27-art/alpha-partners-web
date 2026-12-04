@@ -2,3 +2,6 @@ node_modules/
 dist/
 .env*
 !.env.example
+
+# Documentos internos (fe de erratas del informe): no van al repo público
+docs/
