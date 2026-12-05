@@ -122,6 +122,22 @@ describe('lecturas', () => {
     await expect(api.getMyProfile()).rejects.toThrow('No se pudo verificar la sesión: Lock timeout');
   });
 
+  it('getMyProfile: "permission denied" (petición sin sesión) se reporta como sesión vencida', async () => {
+    const q = query({ data: null, error: { code: '42501', message: 'permission denied for table profiles' } });
+    mocks.from.mockReturnValue(q.builder);
+    const err = await api.getMyProfile('u-9').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(api.SessionExpiredError);
+    expect((err as Error).message).toBe('Tu sesión expiró. Vuelve a iniciar sesión.');
+  });
+
+  it('un bloqueo de RLS sigue siendo "sin permiso", no sesión vencida', async () => {
+    const q = query({ data: null, error: { code: '42501', message: 'new row violates row-level security policy' } });
+    mocks.from.mockReturnValue(q.builder);
+    const err = await api.getMyProfile('u-9').catch((e: unknown) => e);
+    expect(err).not.toBeInstanceOf(api.SessionExpiredError);
+    expect((err as Error).message).toBe('No tienes permiso para esta acción con tu rol.');
+  });
+
   it('getMyProfile busca el perfil del usuario autenticado', async () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'u-1' } } });
     const profile = { id: 'u-1', full_name: 'Lucía Ramos', role: 'finanzas' };

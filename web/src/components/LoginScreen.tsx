@@ -36,9 +36,11 @@ const DEMO_ACCOUNTS = import.meta.env.DEV
 interface LoginScreenProps {
   /** Por defecto solo en desarrollo. */
   showDemoAccounts?: boolean;
+  /** Aviso al volver al login (p. ej., sesión vencida). */
+  notice?: string;
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ showDemoAccounts = import.meta.env.DEV }) => {
+export const LoginScreen: React.FC<LoginScreenProps> = ({ showDemoAccounts = import.meta.env.DEV, notice }) => {
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [error, setError] = useState<string>('');
@@ -164,6 +166,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ showDemoAccounts = imp
                 />
               </div>
             </div>
+
+            {notice && !error && (
+              <div role="status" className="p-3 border border-amber-200 bg-amber-50 rounded-lg text-xs text-amber-800 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{notice}</span>
+              </div>
+            )}
 
             {error && (
               <div className="p-3 border border-red-200 bg-red-50 rounded-lg text-xs text-red-700 flex items-center gap-2">

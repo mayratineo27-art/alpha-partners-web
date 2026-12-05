@@ -33,6 +33,14 @@ interface PgError {
   code?: string;
 }
 
+/** La petición llegó sin sesión válida (token vencido o borrado): hay que volver a iniciar sesión. */
+export class SessionExpiredError extends Error {
+  constructor() {
+    super('Tu sesión expiró. Vuelve a iniciar sesión.');
+    this.name = 'SessionExpiredError';
+  }
+}
+
 /** Traduce errores de Postgres/PostgREST a mensajes para el usuario. */
 function fail(error: PgError | null, fallback = 'No se pudo completar la operación.'): never {
   if (!error) throw new Error(fallback);
@@ -40,10 +48,13 @@ function fail(error: PgError | null, fallback = 'No se pudo completar la operaci
   if (error.code === '42501' && /row-level security/i.test(msg)) {
     throw new Error('No tienes permiso para esta acción con tu rol.');
   }
+  // "permission denied for table …": la petición se hizo como anon (sin sesión). Los usuarios
+  // autenticados sí tienen permiso sobre las tablas; RLS decide qué filas ven.
+  if (error.code === '42501' && /permission denied for (table|view)/i.test(msg)) throw new SessionExpiredError();
   if (error.code === '23505') throw new Error('Ya existe un registro con ese código o comprobante.');
   if (error.code === '23503') throw new Error('La partida o el proyecto seleccionado no es válido.');
   if (error.code === '23514') throw new Error('Datos inválidos: revisa montos, porcentajes y motivos.');
-  if (/JWT|session/i.test(msg)) throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
+  if (/JWT|session/i.test(msg)) throw new SessionExpiredError();
   // Las RPC ya devuelven mensajes en español (p. ej. "SOBREGIRO: ...")
   throw new Error(msg);
 }

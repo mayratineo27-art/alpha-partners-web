@@ -43,3 +43,27 @@ test('inicia sesión, mantiene la sesión al recargar y la cierra', async ({ pag
   await expect(page.getByRole('heading', { name: 'Iniciar sesión' })).toBeVisible();
   await expect(page).toHaveURL(/\/$/);
 });
+
+test('si la sesión guardada ya no es válida, vuelve al login con un aviso (sin error técnico)', async ({ page }) => {
+  await login(page, 'finanzas');
+  await expectLoggedIn(page, 'finanzas');
+
+  // Supabase responde como a un visitante sin sesión (token vencido o cerrado en otra pestaña)
+  await page.route('**/rest/v1/profiles**', (route) =>
+    route.fulfill({
+      status: 401,
+      contentType: 'application/json',
+      body: JSON.stringify({ code: '42501', message: 'permission denied for table profiles', details: null, hint: null }),
+    }),
+  );
+  await page.reload();
+
+  await expect(page.getByRole('heading', { name: 'Iniciar sesión' })).toBeVisible();
+  await expect(page.getByText('Tu sesión expiró o se cerró en otra pestaña. Vuelve a iniciar sesión.')).toBeVisible();
+  await expect(page.getByText('permission denied')).toHaveCount(0);
+
+  // Al volver a entrar, el aviso desaparece
+  await page.unroute('**/rest/v1/profiles**');
+  await login(page, 'finanzas');
+  await expectLoggedIn(page, 'finanzas');
+});

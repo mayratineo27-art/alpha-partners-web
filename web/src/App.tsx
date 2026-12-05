@@ -65,6 +65,17 @@ export default function App() {
   const [data, setData] = useState<AppData>(EMPTY_DATA);
   const [loadError, setLoadError] = useState<string>('');
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
+  const [loginNotice, setLoginNotice] = useState<string>('');
+
+  /** Sesión vencida o perdida: limpia la sesión guardada y vuelve al login con un aviso (no muestra el error técnico). */
+  const expireSession = useCallback(async () => {
+    setLoginNotice('Tu sesión expiró o se cerró en otra pestaña. Vuelve a iniciar sesión.');
+    setProfileError('');
+    setCurrentUser(null);
+    setData(EMPTY_DATA);
+    await api.signOut().catch(() => undefined);
+    setSessionUserId(null);
+  }, []);
 
   // ---- Sesión de Supabase Auth ----
   useEffect(() => {
@@ -78,6 +89,7 @@ export default function App() {
     });
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       setSessionUserId(session?.user.id ?? null);
+      if (session) setLoginNotice('');
     });
     return () => sub.subscription.unsubscribe();
   }, []);
@@ -110,9 +122,12 @@ export default function App() {
         setActiveRoute(route);
         if (window.location.pathname !== route) window.history.replaceState({}, '', route);
       })
-      .catch((err: unknown) => setProfileError(err instanceof Error ? err.message : String(err)))
+      .catch((err: unknown) => {
+        if (err instanceof api.SessionExpiredError) return expireSession();
+        setProfileError(err instanceof Error ? err.message : String(err));
+      })
       .finally(() => setBooting(false));
-  }, [sessionUserId]);
+  }, [sessionUserId, expireSession]);
 
   // ---- Datos según rol ----
   const refresh = useCallback(async () => {
@@ -125,9 +140,10 @@ export default function App() {
         currentUser.role === 'campo' ? next.campoProjects.map((p) => p.id) : next.projects.map((p) => p.id);
       setSelectedProjectId((prev) => (ids.includes(prev) ? prev : (ids[0] ?? '')));
     } catch (err) {
+      if (err instanceof api.SessionExpiredError) return expireSession();
       setLoadError(err instanceof Error ? err.message : 'No se pudieron cargar los datos.');
     }
-  }, [currentUser]);
+  }, [currentUser, expireSession]);
 
   useEffect(() => {
     refresh();
@@ -186,7 +202,7 @@ export default function App() {
   }
 
   if (!sessionUserId) {
-    return <LoginScreen />;
+    return <LoginScreen notice={loginNotice} />;
   }
 
   if (profileError) {
